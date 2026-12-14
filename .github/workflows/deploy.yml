@@ -1,4 +1,4 @@
-name: Deploy 3D Model Website
+name: Deploy site to GitHub Pages
 
 on:
   push:
@@ -16,35 +16,71 @@ concurrency:
 
 jobs:
   deploy:
+    runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Extract ZIP automatically
-        run: |
-          mkdir extracted
-          unzip -q Client_Office_3D_GitHub_Pages.zip -d extracted
-          mkdir _site
-          FILE=$(find extracted -name index.html -print -quit)
-          if [ -z "$FILE" ]; then
-            echo "No index.html found in ZIP"
-            exit 1
-          fi
-          cp -a "$(dirname "$FILE")/." _site/
+        with:
+          fetch-depth: 0
 
       - name: Configure Pages
         uses: actions/configure-pages@v5
 
-      - name: Upload website
+      - name: Detect and extract ZIP, locate index.html
+        run: |
+          set -euo pipefail
+
+          # 1. Find ZIP file(s) in the repository root
+          mapfile -d '' ZIPS < <(find . -maxdepth 1 -type f -iname '*.zip' -print0)
+          if [ "${#ZIPS[@]}" -eq 0 ]; then
+            echo "::error::No .zip file found in the repository root"
+            exit 1
+          fi
+
+          # If several exist, use the most recently committed one
+          ZIP="${ZIPS[0]}"
+          if [ "${#ZIPS[@]}" -gt 1 ]; then
+            best=0
+            for f in "${ZIPS[@]}"; do
+              t=$(git log -1 --format=%ct -- "$f" || echo 0)
+              if [ "${t:-0}" -ge "$best" ]; then best="${t:-0}"; ZIP="$f"; fi
+            done
+          fi
+          echo "Using ZIP: $ZIP"
+
+          # 2. Extract
+          rm -rf _extracted _site
+          mkdir _extracted
+          unzip -q -o "$ZIP" -d _extracted
+
+          # 3. Find the shallowest index.html (ignoring macOS junk)
+          INDEX=$(find _extracted -type f -name index.html -not -path '*/__MACOSX/*' \
+                  | awk -F/ '{print NF, $0}' | sort -n | head -n 1 | cut -d' ' -f2-)
+          if [ -z "$INDEX" ]; then
+            echo "::error::index.html not found inside the ZIP"
+            exit 1
+          fi
+          SRC=$(dirname "$INDEX")
+          echo "Site root inside ZIP: $SRC"
+
+          # 4. Copy the complete website folder (HTML, CSS, JS, assets, models, vendor)
+          mkdir _site
+          cp -a "$SRC"/. _site/
+          rm -rf _site/__MACOSX
+          touch _site/.nojekyll
+
+          # 5. Verify
+          test -f _site/index.html
+          ls -R _site
+
+      - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
           path: _site
 
-      - name: Deploy website
+      - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
